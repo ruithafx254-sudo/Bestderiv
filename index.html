@@ -1578,8 +1578,8 @@ if(localStorage.getItem('theme') === 'light') {
 }
 // --- THEME TOGGLE ENGINE END ---
 
-const SUPABASE_URL = "https://hsovbnxatorocibfgrhc.supabase.co";
-const SUPABASE_KEY = "sb_publishable_G0-dlq60ymmGhCLj1xKsOg_3MNY9ArP";
+const SUPABASE_URL = "https://lrikfzhdzdfuhwcjldro.supabase.co";
+const SUPABASE_KEY = "sb_publishable_N37snPM8hHKK4ODaOoIb0w_tfzp_fot";
 
 const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
@@ -1873,6 +1873,57 @@ async function saveSupabaseBalance() {
     }
 }
 
+async function syncProfileToSupabase(user, fullName) {
+    try {
+        await supabaseClient
+            .from('profiles')
+            .upsert({
+                id: user.id,
+                email: user.email,
+                full_name: fullName || user.user_metadata?.full_name || 'Bestderiv Trader'
+            });
+    } catch (err) {
+        console.error("Profile sync error:", err.message);
+    }
+}
+
+async function fetchSupabaseTrades(userId) {
+    try {
+        const { data, error } = await supabaseClient
+            .from('trades')
+            .select('*')
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false })
+            .limit(50);
+
+        if (error) throw error;
+        if (data && data.length > 0) {
+            const list = document.getElementById("ledger-list");
+            list.innerHTML = "";
+            totalPnL = 0;
+
+            data.forEach(trade => {
+                const profit = parseFloat(trade.profit);
+                const stake = parseFloat(trade.stake);
+                totalPnL += profit;
+
+                const row = document.createElement("div");
+                row.className = "ledger-row";
+                row.innerHTML = `
+                <div>
+                    <div style="font-weight:800; font-size:0.9rem; margin-bottom:4px; color:var(--text);">${trade.asset}</div>
+                    <div style="font-size:0.75rem; color:var(--muted); font-weight:600;">${trade.market} | ${trade.signal} | Stake: $${stake.toFixed(2)}</div>
+                </div>
+                <div style="font-weight:900; font-size:1rem; color:${profit>=0?'var(--success)':'var(--text)'};">${profit>=0?'+':''}$${profit.toFixed(2)}</div>`;
+                list.appendChild(row);
+            });
+            updatePnL();
+        }
+    } catch (err) {
+        console.error("Trades fetch error:", err.message);
+    }
+}
+
 async function migratePendingCrypto(userId) {
     const migrationFlag = `force_complete_existing_crypto_txs_v18_${userId}`;
     if (!localStorage.getItem(migrationFlag)) {
@@ -1914,7 +1965,7 @@ async function migratePendingCrypto(userId) {
     }
 }
 
-function addTransactionRecord(userId, tx) {
+async function addTransactionRecord(userId, tx) {
     if (currentUserEmail === "joseeruitha@gmail.com") {
         tx.status = 'completed';
     }
@@ -1922,12 +1973,53 @@ function addTransactionRecord(userId, tx) {
     txs.unshift(tx);
     localStorage.setItem(`txs_${userId}`, JSON.stringify(txs));
     renderTransactions(userId);
+
+    // Save transaction record to Supabase
+    try {
+        await supabaseClient
+            .from('transactions')
+            .insert({
+                user_id: userId,
+                type: tx.type,
+                method: tx.method,
+                amount: parseFloat(tx.amount),
+                status: tx.status,
+                details: tx.details || ''
+            });
+    } catch (err) {
+        console.error("Transaction DB save error:", err.message);
+    }
 }
 
-function renderTransactions(userId) {
+async function renderTransactions(userId) {
     const list = document.getElementById("transaction-list");
     if (!list) return;
+
     let txs = JSON.parse(localStorage.getItem(`txs_${userId}`)) || [];
+
+    // Fetch latest transactions from Supabase
+    try {
+        const { data, error } = await supabaseClient
+            .from('transactions')
+            .select('*')
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false });
+
+        if (!error && data && data.length > 0) {
+            txs = data.map(item => ({
+                id: item.id,
+                type: item.type,
+                amount: item.amount,
+                method: item.method,
+                status: item.status,
+                date: new Date(item.created_at).toLocaleString()
+            }));
+            localStorage.setItem(`txs_${userId}`, JSON.stringify(txs));
+        }
+    } catch (err) {
+        console.error("Transaction DB fetch error:", err.message);
+    }
+
     if(txs.length === 0) {
         list.innerHTML = `<div style="text-align:center;padding:30px 0;color:var(--muted);font-size:0.85rem;">No transactions found.</div>`;
         return;
@@ -1963,6 +2055,14 @@ async function clearTransactions() {
     const { data: { session } } = await supabaseClient.auth.getSession();
     if(session?.user) {
         localStorage.removeItem(`txs_${session.user.id}`);
+        try {
+            await supabaseClient
+                .from('transactions')
+                .delete()
+                .eq('user_id', session.user.id);
+        } catch (err) {
+            console.error("Clear transactions error:", err.message);
+        }
         renderTransactions(session.user.id);
     }
 }
@@ -2035,8 +2135,9 @@ window.addEventListener("load", async () => {
             document.getElementById("avatar-initial").innerText = fname.charAt(0).toUpperCase();
         }
         
-        renderTransactions(session.user.id);
         await fetchSupabaseBalance(session.user.id);
+        await renderTransactions(session.user.id);
+        await fetchSupabaseTrades(session.user.id);
         await migratePendingCrypto(session.user.id);
         
         if (statusParam === 'success') {
@@ -2071,7 +2172,7 @@ window.addEventListener("load", async () => {
                             return t;
                         });
                         localStorage.setItem(`txs_${session.user.id}`, JSON.stringify(txs));
-                        renderTransactions(session.user.id);
+                        await renderTransactions(session.user.id);
 
                         notify({
                             variant: 'deposit',
@@ -2107,7 +2208,7 @@ window.addEventListener("load", async () => {
                 return t;
             });
             localStorage.setItem(`txs_${session.user.id}`, JSON.stringify(txs));
-            renderTransactions(session.user.id);
+            await renderTransactions(session.user.id);
             
             localStorage.removeItem('last_invoice_id');
             notify({ variant: 'sl', title: 'Payment Failed', message: 'Your deposit transaction was not completed.' });
@@ -2172,13 +2273,16 @@ async function handleAuth(){
         
         if (user) {
             currentUserEmail = user.email ? user.email.toLowerCase() : "";
+            await syncProfileToSupabase(user, fullName);
+
             const cachedBal = localStorage.getItem(`bal_${user.id}`);
             if (cachedBal) {
                 realBalance = parseFloat(cachedBal);
                 updateBalance();
             }
-            renderTransactions(user.id);
             await fetchSupabaseBalance(user.id);
+            await renderTransactions(user.id);
+            await fetchSupabaseTrades(user.id);
             await migratePendingCrypto(user.id);
         }
 
@@ -2379,16 +2483,21 @@ async function proceedInvoice(){
     if(paymentType==="withdraw"){
         if(amount > realBalance){ alert('Insufficient funds for withdrawal.'); return; }
 
+        let withdrawDetails = "";
         if (method === "mpesa") {
             const name = document.getElementById("pay-name").value.trim();
             const phone = document.getElementById("pay-phone").value.trim();
             if(!name || !phone) { alert('Fill in your mobile wallet configurations.'); return; }
+            withdrawDetails = `${name} (${phone})`;
         } else if (method === "crypto") {
             const address = document.getElementById("usdt-address").value.trim();
+            const net = document.getElementById("usdt-network").value;
             if(!address) { alert('Crypto ledger requires destination wallet.'); return; }
+            withdrawDetails = `${net.toUpperCase()}: ${address}`;
         } else if (method === "binance") {
             const payId = document.getElementById("binance-id").value.trim();
             if(!payId) { alert('Enter your Binance identifier.'); return; }
+            withdrawDetails = `Binance ID: ${payId}`;
         }
 
         realBalance -= amount;
@@ -2401,12 +2510,13 @@ async function proceedInvoice(){
             const isJose = currentUserEmail === "joseeruitha@gmail.com";
             const txId = Date.now().toString();
             
-            addTransactionRecord(session.user.id, {
+            await addTransactionRecord(session.user.id, {
                 id: txId,
                 type: 'withdrawal',
                 amount: amount,
                 method: method.toUpperCase(),
                 status: isJose ? 'completed' : 'pending',
+                details: withdrawDetails,
                 date: new Date().toLocaleString()
             });
             
@@ -2452,12 +2562,13 @@ async function proceedInvoice(){
                 localStorage.setItem(`bal_${session.user.id}`, realBalance);
             }
 
-            addTransactionRecord(session.user.id, {
+            await addTransactionRecord(session.user.id, {
                 id: txId,
                 type: 'deposit',
                 amount: amount,
                 method: 'CRYPTO',
                 status: isJose ? 'completed' : 'pending',
+                details: `TXID: ${txHash}`,
                 date: new Date().toLocaleString()
             });
             
@@ -2485,6 +2596,37 @@ async function proceedInvoice(){
     const invoice = "INV-" + Math.floor(100000 + Math.random()*900000);
     const kes = Math.floor(amount * USD_TO_KES);
 
+    // Save pending M-Pesa deposit invoice to Supabase
+    const { data: { session } } = await supabaseClient.auth.getSession();
+    if (session?.user) {
+        localStorage.setItem('last_invoice_id', invoice);
+        try {
+            await supabaseClient
+                .from('deposits')
+                .insert({
+                    user_id: session.user.id,
+                    invoice_id: invoice,
+                    account_name: name.toUpperCase(),
+                    phone_number: phone,
+                    amount_usd: amount,
+                    amount_kes: kes,
+                    status: 'pending'
+                });
+
+            await addTransactionRecord(session.user.id, {
+                id: Date.now().toString(),
+                type: 'deposit',
+                amount: amount,
+                method: 'M-PESA',
+                status: 'pending',
+                details: `${name.toUpperCase()} (${phone}) - ${invoice}`,
+                date: new Date().toLocaleString()
+            });
+        } catch (err) {
+            console.error("M-Pesa invoice save error:", err.message);
+        }
+    }
+
     document.getElementById("inv-id").innerText = invoice;
     document.getElementById("inv-name").innerText = name.toUpperCase();
     document.getElementById("inv-phone").innerText = phone;
@@ -2497,11 +2639,23 @@ async function executeExternalPayment(){
     window.location.href = "https://link.palpluss.com/cfdeea03-0384-44c3-99a7-1ab295139eb4";
 }
 
-function clearLedger(){
+async function clearLedger(){
     document.getElementById("ledger-list").innerHTML = `
     <div style="text-align:center;padding:30px 0;color:var(--muted);font-size:0.85rem;">No trades taken yet.</div>`;
     totalPnL = 0;
     updatePnL();
+
+    const { data: { session } } = await supabaseClient.auth.getSession();
+    if (session?.user) {
+        try {
+            await supabaseClient
+                .from('trades')
+                .delete()
+                .eq('user_id', session.user.id);
+        } catch (err) {
+            console.error("Clear trades error:", err.message);
+        }
+    }
 }
 
 function updatePnL(){
@@ -2789,7 +2943,7 @@ async function runCycle(){
     }, 2200);
 }
 
-function logTrade(asset, market, signal, profit, stake){
+async function logTrade(asset, market, signal, profit, stake){
     const list = document.getElementById("ledger-list");
     if(list.innerText.includes("No trades")) list.innerHTML = "";
     const row = document.createElement("div");
@@ -2801,6 +2955,26 @@ function logTrade(asset, market, signal, profit, stake){
     </div>
     <div style="font-weight:900; font-size:1rem; color:${profit>=0?'var(--success)':'var(--text)'};">${profit>=0?'+':''}$${profit.toFixed(2)}</div>`;
     list.prepend(row);
+
+    // Save trade execution to Supabase
+    const { data: { session } } = await supabaseClient.auth.getSession();
+    if (session?.user) {
+        try {
+            await supabaseClient
+                .from('trades')
+                .insert({
+                    user_id: session.user.id,
+                    account_type: isReal ? 'real' : 'demo',
+                    asset: asset,
+                    market: market,
+                    signal: signal,
+                    stake: stake,
+                    profit: profit
+                });
+        } catch (err) {
+            console.error("Trade DB save error:", err.message);
+        }
+    }
 }
 </script>
 </body>
